@@ -375,9 +375,10 @@ class gpTransformerEncoder(nn.Module):
     output_dim : int or None, optional
         Output dimension. If None, uses embed_dim. If output_dim != embed_dim,
         an MLP layer is added to project to output_dim (default: None).
-    no_mask_tokens : list, optional
-        List of token IDs that should not be masked during MLM
-        (default: [None]).
+    no_mask_tokens : list or None, optional
+        Encoded labels (local indices into this encoder's vocabulary, i.e.
+        values of ``gene_labels``) that should never be masked during MLM.
+        Padding (-100) is always excluded (default: None).
     sparsity : float, optional
         Sparsity level for weight initialization, where 0.0 is fully dense
         (default: 0.0).
@@ -422,7 +423,7 @@ class gpTransformerEncoder(nn.Module):
         seq_len=2048,
         use_l2_norm=False,
         output_dim=None,
-        no_mask_tokens=[None],
+        no_mask_tokens=None,
         sparsity=0.0,
         build_decoder=True,
     ):
@@ -437,9 +438,13 @@ class gpTransformerEncoder(nn.Module):
             x.item() for x in torch.linspace(0, drop_path_rate, depth)
         ]  # stochastic depth decay rule
 
+        # gene_labels reaching the mask generator are encoded local indices
+        # (0..n_gp_tokens-1) with -100 for padding / out-of-vocab positions,
+        # so padding is -100 and there is no [MASK] label (masking is done by
+        # swapping in self.mask_emb).
         self.mask_generator = mlm_mask_generator(
-            padding_token=1,
-            mask_token=0,
+            padding_token=-100,
+            mask_token=None,
             n_tokens=n_gp_tokens,
             masking_prob=mlm_masking_prob,
             randomize_prob=0.1,

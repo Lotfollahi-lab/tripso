@@ -231,8 +231,10 @@ class GeneWrapper(nn.Module):
                 gene_name_path,
             )
 
-            gene_tokens = list(hvg_tokens) + list(gp_tokens)
-            no_mask_tokens = [0, 1, 2, 3] + list(gp_tokens)
+            # Union, deduplicated: a gene in both sets must get a single local
+            # index, otherwise it takes two decoder outputs and the lookup keeps
+            # only the last one written.
+            gene_tokens = sorted(set(hvg_tokens) | set(gp_tokens))
         else:
             gene_tokens = get_gp_tokens(
                 all_genes,
@@ -243,9 +245,6 @@ class GeneWrapper(nn.Module):
             )
 
             gene_tokens = sorted(list(gene_tokens))
-
-            # [0, 1, 2, 3] based on Geneformer vocab
-            no_mask_tokens = [0, 1, 2, 3]
 
         gene_tokens_tensor = torch.tensor(gene_tokens, dtype=torch.int32)
 
@@ -260,6 +259,19 @@ class GeneWrapper(nn.Module):
         lookup_tensor[gene_tokens_tensor.long()] = indices
 
         self.register_buffer('gene_tokens_lookup', lookup_tensor)
+
+        # Labels seen by the mask generator are encoded via gene_tokens_lookup
+        # (special tokens and out-of-vocab genes map to -100 and are never
+        # masked). In dict mode, GP genes are additionally excluded from
+        # masking, so translate them into the same encoded space.
+        if isinstance(all_genes, dict):
+            no_mask_tokens = (
+                lookup_tensor[torch.tensor(sorted(gp_tokens), dtype=torch.long)]
+                .long()
+                .tolist()
+            )
+        else:
+            no_mask_tokens = None
 
         # Initialize transformer encoder model for getting gene embeddings
 
@@ -444,7 +456,6 @@ class gpWrapper(nn.Module):
                     seq_len=fm_model_input_size,
                     use_pos_emb=use_pos_emb,
                     use_l2_norm=use_l2_norm,
-                    no_mask_tokens=[0, 1, 2, 3],
                     attn_drop_rate=attn_dropout,
                     sparsity=init_sparsity,
                 )
@@ -892,7 +903,6 @@ class gpLiteWrapper(gpWrapper):
             seq_len=fm_model_input_size,
             use_pos_emb=use_pos_emb,
             use_l2_norm=use_l2_norm,
-            no_mask_tokens=[0, 1, 2, 3],
             attn_drop_rate=attn_dropout,
             sparsity=init_sparsity,
             build_decoder=False,
@@ -1174,9 +1184,8 @@ class cellWrapper(nn.Module):
             mlm_masking_prob=global_masking_rate,
             use_flash=use_flash,
             use_l2_norm=use_l2_norm,
-            no_mask_tokens=[
-                len(self.gp_inputs) + 1
-            ],  # gp token labels are 0 to len(gp_inputs)-1
+            # gp labels are 0..len(gp_inputs)-1 (-100 for absent GPs); all
+            # present GPs are eligible for masking
             use_pos_emb=global_pos_emb,
             attn_drop_rate=global_attn_dropout,
         )
