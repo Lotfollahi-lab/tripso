@@ -1111,22 +1111,25 @@ class mlm_mask_generator:
     def __init__(
         self,
         *,
-        padding_token: int,
-        mask_token: int,
-        no_mask_tokens: List[int],
         n_tokens: int,
+        padding_token: int = -100,
+        mask_token: Optional[int] = None,
+        no_mask_tokens: Optional[List[int]] = None,
         masking_prob: float = 0.15,
         randomize_prob: float = 0.1,
         no_change_prob: float = 0.0,
     ):
         """
-        * `padding_token` is the padding token `[PAD]`.
-          We will use this to mark the labels that shouldn't be used
-          for loss calculation.
-        * `mask_token` is the masking token `[MASK]`.
-        * `no_mask_tokens` is a list of tokens that should not be masked.
-        This is useful if we are training the MLM with another task like classification
-        at the same time, and we have tokens such as `[CLS]` that shouldn't be masked.
+        All token values refer to the labels passed to ``__call__``. In tripso
+        these are *encoded* labels (local indices 0..n_tokens-1 from a
+        ``*_tokens_lookup`` buffer, with -100 for padding / out-of-vocab
+        positions), not raw Geneformer token IDs.
+
+        * `padding_token` is the label of padding positions (default -100).
+          These are never masked.
+        * `mask_token` is an optional `[MASK]` label that should never be masked.
+          Leave as None when masking is done in embedding space.
+        * `no_mask_tokens` is a list of (encoded) labels that should not be masked.
         * `n_tokens` total number of tokens (used for generating random tokens)
         * `masking_prob` is the masking probability
         * `randomize_prob` is the probability of replacing with a random token
@@ -1136,12 +1139,13 @@ class mlm_mask_generator:
         self.no_change_prob = no_change_prob
         self.randomize_prob = randomize_prob
         self.masking_prob = masking_prob
-        # self.no_mask_tokens = no_mask_tokens + [padding_token, mask_token]
 
-        # Convert no_mask_tokens to a set for fast membership checks
-        self.no_mask_tokens = torch.tensor(
-            no_mask_tokens + [padding_token, mask_token], dtype=torch.long
-        )
+        excluded = [t for t in (no_mask_tokens or []) if t is not None]
+        excluded.append(padding_token)
+        if mask_token is not None:
+            excluded.append(mask_token)
+
+        self.no_mask_tokens = torch.tensor(excluded, dtype=torch.long)
 
         self.padding_token = padding_token
         self.mask_token = mask_token

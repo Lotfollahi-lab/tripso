@@ -32,6 +32,21 @@ from ..Utils.utils import (
     wrangle_classification_report,
 )
 
+
+def masked_lm_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """Cross-entropy over masked positions (labels != -100).
+
+    ``F.cross_entropy`` returns NaN when every label is ignored (e.g. a small GP
+    where no gene was masked in this batch), which would poison the summed loss.
+    In that case return a zero that stays attached to the graph instead.
+    """
+    logits = logits.reshape(-1, logits.shape[-1])
+    labels = labels.reshape(-1)
+    if not (labels != -100).any():
+        return logits.sum() * 0.0
+    return F.cross_entropy(logits, labels)
+
+
 # ------------------------------------------------------
 # Base trainers
 # ------------------------------------------------------
@@ -601,11 +616,9 @@ class gpBase(pl.LightningModule):
             return None
 
     def compute_gene_loss(self, batch, fw_pass_output):
-        loss = F.cross_entropy(
-            fw_pass_output['gene_mlm_logits'].reshape(
-                -1, fw_pass_output['gene_mlm_logits'].shape[-1]
-            ),
-            fw_pass_output['gene_mlm_labels'].reshape(-1),
+        loss = masked_lm_loss(
+            fw_pass_output['gene_mlm_logits'],
+            fw_pass_output['gene_mlm_labels'],
         )
 
         return loss
@@ -624,11 +637,9 @@ class gpBase(pl.LightningModule):
                 .blocks[0]
                 .attn.qkv.weight.requires_grad
             ):
-                loss_i = F.cross_entropy(
-                    output['logits_lm_list'][i].reshape(
-                        -1, output['logits_lm_list'][i].shape[-1]
-                    ),
-                    output['gene_labels_list'][i].reshape(-1),
+                loss_i = masked_lm_loss(
+                    output['logits_lm_list'][i],
+                    output['gene_labels_list'][i],
                 )
 
                 gp_loss_dict[self.model.gp_inputs[i]] = loss_i
@@ -648,6 +659,17 @@ class gpBase(pl.LightningModule):
 
     def configure_optimizers(self):
         params = list(self.model.named_parameters())
+
+        # Also optimise parameters registered on the LightningModule itself
+        # rather than on self.model (e.g. gpGlobal.theta, the NB/ZINB
+        # dispersion). Model params keep their unprefixed names so per-module
+        # lr dict matching is unchanged.
+        model_param_ids = {id(p) for _, p in params}
+        params += [
+            (name, p)
+            for name, p in self.named_parameters()
+            if id(p) not in model_param_ids
+        ]
 
         def get_lr_for_param(name):
             """Determine the learning rate for a parameter based on its name."""
@@ -771,11 +793,9 @@ class gpLite(gpBase):
 
         for i in range(len(self.model.gp_inputs)):
             if shared_trainable:
-                loss_i = F.cross_entropy(
-                    output['logits_lm_list'][i].reshape(
-                        -1, output['logits_lm_list'][i].shape[-1]
-                    ),
-                    output['gene_labels_list'][i].reshape(-1),
+                loss_i = masked_lm_loss(
+                    output['logits_lm_list'][i],
+                    output['gene_labels_list'][i],
                 )
 
                 gp_loss_dict[self.model.gp_inputs[i]] = loss_i
@@ -904,9 +924,9 @@ class gpGlobal(gpBase):
                 )
 
         elif self.global_loss == 'masking':
-            cell_masking_loss = F.cross_entropy(
-                output['gp_logits_lm'].reshape(-1, output['gp_logits_lm'].shape[-1]),
-                output['gp_labels'].reshape(-1),
+            cell_masking_loss = masked_lm_loss(
+                output['gp_logits_lm'],
+                output['gp_labels'],
             )
 
             loss = loss_base['total_loss'] + cell_masking_loss
@@ -1039,9 +1059,9 @@ class gpGlobal(gpBase):
             loss = loss_base['total_loss'] + clf_loss['total_loss']
 
         elif self.global_loss == 'masking':
-            cell_masking_loss = F.cross_entropy(
-                output['gp_logits_lm'].reshape(-1, output['gp_logits_lm'].shape[-1]),
-                output['gp_labels'].reshape(-1),
+            cell_masking_loss = masked_lm_loss(
+                output['gp_logits_lm'],
+                output['gp_labels'],
             )
 
             loss = loss_base['total_loss'] + cell_masking_loss
